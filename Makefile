@@ -1,21 +1,48 @@
-TARGET = $(HOME)/goinfre/
-VENV = $(TARGET)CallMe
-UV_CACHE_DIR := $(TARGET)/uv-cache
-HF_HOME := $(TARGET)/uv-hugging-cache
-UV_LINK_MODE := copy
+FUNCTIONS ?= data/input/functions_definition.json
+INPUT ?= data/input/function_calling_tests.json
+OUTPUT ?= data/output/function_calling_results.json
+GOINFRE := /goinfre/$(USER)
 
-export UV_CACHE_DIR
-export HF_HOME
-export UV_LINK_MODE
+ifneq ($(wildcard /goinfre),)
+export UV_CACHE_DIR := $(GOINFRE)/.cache/uv
+export HF_HOME := $(GOINFRE)/.huggingface
+export TMPDIR := $(GOINFRE)/tmp
+$(shell mkdir -p "$(UV_CACHE_DIR)" "$(HF_HOME)" "$(TMPDIR)")
+endif
 
 
 install:
-	UV_PROJECT_ENVIRONMENT=$(VENV) uv sync
+	uv sync
+
+
+run:
+	uv run python -m src \
+	--functions_definition $(FUNCTIONS) \
+	--input $(INPUT) \
+	--output $(OUTPUT)
+
+
+debug:
+	uv run python -m pdb -m src \
+	--functions_definition $(FUNCTIONS) \
+	--input $(INPUT) \
+	--output $(OUTPUT)
 
 
 clean:
-	rm -rf $(TARGET)/uv-cache
+	rm -rf __pycache__ .mypy_cache .pytest_cache
+	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	find . -type f -name "*.pyc" -delete
 
 
-fclean: clean
-	rm -rf .venv
+lint:
+	uv run flake8 .
+	uv run mypy . --warn-return-any --warn-unused-ignores --ignore-missing-imports --disallow-untyped-defs --check-untyped-defs
+
+
+lint-strict:
+	uv run flake8 .
+	uv run mypy . --strict
+
+
+.PHONY: install run debug clean lint lint-strict
