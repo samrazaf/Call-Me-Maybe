@@ -1,252 +1,199 @@
 *This project has been created as part of the 42 curriculum by samrazaf.*
 
-# Call Me Maybe
+# call me maybe
 
 ## Description
 
-Call Me Maybe is a function-calling system built around the provided Qwen/Qwen3-0.6B model and constrained decoding.
+This project turns a natural-language request into a structured function call, using the small `Qwen/Qwen3-0.6B` model. It does not answer the question: it says which function to call and with which arguments.
 
-The goal is to transform natural-language requests into structured function calls while guaranteeing valid JSON output and schema compliance.
+```
+"What is the sum of 2 and 3?"
+  -> {"name": "fn_add_numbers", "parameters": {"a": 2.0, "b": 3.0}}
+```
 
+A small model often fails to write valid JSON from a prompt alone. The program therefore uses **constrained decoding**: at each generation step, only the tokens that keep the output valid can be chosen.
 
 ## Instructions
 
-### Requirements
-
-- Python 3.10 or newer
-- [uv](https://docs.astral.sh/uv/)
-- Internet access and disk space for the first download of the model
-
-## Installation
-
-### Standard installation
-
-From the project root, install the dependencies:
-
-```bash
-make install
-```
-or
+Requirements: Python 3.10 or later and [uv](https://docs.astral.sh/uv/). The model is downloaded from Hugging Face on first use.
 
 ```bash
 uv sync
-```
-
-This creates the virtual environment at `.venv/` in the project root and
-installs the local `llm_sdk/` package into it, together with `numpy` and
-`pydantic`.
-
-
-### Installation in Goinfre
-
-For 42 environments with limited home-directory storage, the Makefile
-detects `/goinfre` automatically and sets these variables for every rule.
-On a machine without `/goinfre`, the default locations are used. To do the
-same by hand before calling `uv` directly:
-
-```bash
-export UV_CACHE_DIR="/goinfre/$USER/.cache/uv"
-export HF_HOME="/goinfre/$USER/.huggingface"
-export TMPDIR="/goinfre/$USER/tmp"
-
-mkdir -p "$UV_CACHE_DIR" "$HF_HOME" "$TMPDIR"
-```
-
-
-This stores:
-
-- uv cache in Goinfre
-- HuggingFace model cache in Goinfre
-- temporary files in Goinfre
-
-## Usage
-
-```bash
 uv run python -m src
 ```
 
-or, with the Makefile:
-
-```bash
-make run      # run on data/input/ and write data/output/
-make lint     # flake8 + mypy with the required flags
-make clean    # remove caches
-```
-
-Custom paths:
-
-```bash
-uv run python -m src     --functions_definition data/input/functions_definition.json     --input data/input/function_calling_tests.json     --output data/output/function_calling_results.json
-```
-
-The program loads `Qwen/Qwen3-0.6B` on the CPU once per run and reuses it for
-all prompts.
-
-## Algorithm Explanation
-
-The model writes the JSON itself, one token at a time. At every step the
-decoder computes which tokens keep the output valid JSON **and** valid for
-the schema, sets the logits of all other tokens to negative infinity, and
-keeps the highest-scoring token (greedy, deterministic).
-
-### 1. Token table (`src/fn_tokens.py`)
-
-At startup the decoder asks the model for the text of every token with the
-public `decode([token_id])` method (the number of tokens is the length of one
-logits vector). This takes under a second and avoids having to undo the
-byte-level encoding of the vocab file (where, for example, `Ġ` stands for a
-space). Special tokens (`<|endoftext|>`, `<|im_end|>`, `<think>`, ...) come
-after the normal vocabulary, starting at the ID that `encode("<|endoftext|>")`
-returns; they get an empty text and are never allowed. The
-tokens are then sorted once into groups:
-
-- **plain string tokens**: no quote, no backslash, no control character; they
-  are always valid inside a JSON string;
-- **escape tokens**: plain tokens that may follow a backslash (`n`, `t`, ...);
-- **special string tokens**: tokens containing a quote or a backslash, which
-  are checked one by one against the current string state;
-- **number tokens**: only digits, `-`, `+`, `.`, `e`, with an optional
-  leading space.
-
-### 2. Two constrained generations per prompt (`src/fn_function_call.py`)
-
-1. **Function selection.** The prompt lists every function with its typed
-   parameters and description. The decoder forces `{"name": "` and then only
-   allows tokens that continue one of the defined names. The model makes a
-   real choice only where names differ; once one name is left, its remaining
-   tokens are appended without a model call.
-2. **Parameters.** A second, shorter prompt shows only the chosen function.
-   The decoder forces everything the schema already fixes (braces, keys,
-   colons, commas) and lets the model write each value under its type's rule:
-
-| Type | Constraint |
+| Option | Default |
 |---|---|
-| `number` / `integer` | An automaton for the JSON number grammar `-?(0\|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]{1,2})?` (no fraction or exponent for integers). The number can only end in a complete state, by choosing a token that starts the following text (`,` or `}`). |
-| `string` | Plain tokens are always allowed. Quote and backslash tokens are checked so escapes stay valid (`\\`, `\"`, `\n`, ...), and a closing quote may only be followed by the start of the following text. A length limit based on the prompt guarantees the string ends. |
-| `boolean` | Exactly ` true` or ` false`. |
-| `enum` / `values` | Exactly one of the allowed JSON values. |
-| `null`, `object`, `array` | Written directly (`null`, `{}`, `[]`); nested arguments are not generated. |
+| `--functions_definition` | `data/input/functions_definition.json` |
+| `--input` | `data/input/function_calling_tests.json` |
+| `--output` | `data/output/function_calling_results.json` |
 
-3. **Parsing and validation.** The generated text is parsed with `json.loads`
-   (it always parses, by construction), numbers are stored as floats for
-   `number` parameters, and the call is validated against the definition
-   (keys, types, allowed values) before being written.
+### Using the Makefile
 
-The model chooses everything: the function and every value. No rules look at
-the words of the request.
+```bash
+make install
+make run
+```
 
-## Design Decisions
+| Rule | Action |
+|---|---|
+| `make install` | Install the dependencies with `uv sync` |
+| `make run` | Run the program |
+| `make debug` | Run the program in the Python debugger (`pdb`) |
+| `make clean` | Remove `__pycache__`, `.mypy_cache`, `.pytest_cache` and `.pyc` files |
+| `make lint` | Run `flake8` and `mypy` with the flags required by the subject |
+| `make lint-strict` | Run `flake8` and `mypy --strict` |
 
-- **The model writes the JSON.** Earlier versions extracted candidate values
-  with string rules and only let the model choose among them. That could not
-  produce values absent from the request (a regex, a full name with spaces)
-  and depended on the example prompts, so it was replaced by full
-  token-level generation.
-- **Two short prompts instead of one long one.** The SDK recomputes the whole
-  context on every call (about 0.25 s plus 5 ms per context token on CPU), so
-  the parameter prompt only describes the chosen function.
-- **Forced text costs nothing.** Text known in advance is appended without
-  calling the model, and a step with only one allowed token skips the call.
-- **Chat format.** Prompts use Qwen's chat tokens with an empty think block,
-  so the model answers directly. `<|` in user text is broken up, so a prompt
-  cannot inject chat-control tokens.
-- **Generic examples.** The parameter prompt includes two short examples with
-  made-up functions (unrelated to the input files) that show how a described
-  value becomes an actual value ("uppercase letters" -> `[A-Z]`).
-- **Natural tokens.** Numbers may start with a space token such as ` -`, the
-  way the tokenizer naturally writes them; forcing a lone space first made
-  the model drop minus signs.
-- **Pydantic everywhere.** Definitions, prompt entries, calls, the token table
-  and the decoder state are pydantic models.
-- **Fallbacks.** If a prompt cannot be processed, a schema-valid call with
-  placeholder values is written (and reported on stderr), so the output file
-  always stays valid.
-- **Startup interruption.** Heavy model imports are deferred until startup,
-  allowing an interrupt during model import or loading to be reported without
-  a traceback.
+The file paths used by `run` and `debug` can be changed with variables:
 
-## Performance Analysis
+```bash
+make run INPUT=data/input/other_tests.json OUTPUT=data/output/other_results.json
+```
 
-Measured on CPU (8 cores), model loading included:
+The variables are `FUNCTIONS`, `INPUT` and `OUTPUT`.
 
-| Test set | Prompts | Correct | Time |
-|---|---|---|---|
-| Provided `function_calling_tests.json` | 11 | 10/11 (miss: `asterisk` instead of `*`) | 2 min 35 s |
-| Custom set (5 new functions: integer, boolean, 3 parameters, negative and scientific numbers, multi-word names) | 7 | 5/7 (misses: `underscore` instead of `_`; "Greet" with no name given) | about 1 min 15 s |
+If `/goinfre` exists, the Makefile puts the uv cache, the Hugging Face models and the temporary files in `/goinfre/$USER`, to save space in the home directory. These settings only apply to commands run through `make`.
 
-- **Valid JSON: 100%.** Every output is produced by the constrained decoder
-  and parsed before being written; type and key checks run on every call.
-- **Speed.** The cost is one model call per generated token where more than
-  one token is allowed. Short values take a few seconds; long strings (such
-  as a full sentence to copy) take 20-30 seconds.
-- **Known misses.** The 0.6B model sometimes keeps a symbol's name instead of
-  the symbol ("asterisks" -> `asterisk` instead of `*`). Very long numbers are
-  limited to 24 tokens and to float precision for `number` parameters.
+## Example usage
 
-## Challenges Faced
-
-- **Token texts.** Vocab entries are not plain text (`Ġ` is a space), so the
-  token texts come from the model's `decode` instead. Some tokens hold only
-  half of an accented letter or emoji and decode to `�` on their own; they are
-  still allowed in strings, and the final text is built by decoding all the
-  generated tokens together, so those characters come out whole.
-- **Tokens that cross JSON boundaries.** Tokens such as `",` or `"}` close a
-  string and start the next part at once; the decoder accepts them only when
-  the part after the quote matches the text the schema expects next.
-- **Escapes.** A backslash changes the meaning of the next token, so the
-  string check keeps an "escaped" state between tokens.
-- **Speed without a KV cache.** Every call reprocesses the whole prompt, which
-  led to the two-prompt design and to skipping forced steps.
-- **Tokenization side effects.** Forcing a space before numbers made the model
-  lose minus signs; allowing the natural ` -` token fixed it.
-
-## Testing Strategy
-
-- The provided prompts and a custom set of new functions and prompts, checked
-  by hand against the expected calls.
-- Unit checks of the number automaton (`007`, `2.`, `1e999` rejected; `-3.5`,
-  `1e3` accepted) and of the string scanner (escapes, closing tokens).
-- Edge cases: empty strings, escaped quotes, accented letters, a 20-digit
-  number, a prompt with no argument value.
-- Malformed input: missing files, invalid JSON, a non-list file, entries
-  without a `"prompt"` key, empty function list, and Ctrl+C during a run (the
-  output stays valid JSON).
-- `make lint` and `mypy --strict`.
-
-## Example
+```bash
+uv run python -m src \
+  --functions_definition data/input/functions_definition.json \
+  --input data/input/function_calling_tests.json \
+  --output data/output/function_calls.json
+```
 
 Input:
 
-```text
-What is the sum of 2 and 3?
+```json
+[{"prompt": "Greet shrek"}]
 ```
 
 Output:
 
 ```json
+[
 {
-  "prompt": "What is the sum of 2 and 3?",
-  "name": "fn_add_numbers",
+  "prompt": "Greet shrek",
+  "name": "fn_greet",
   "parameters": {
-    "a": 2.0,
-    "b": 3.0
+    "name": "shrek"
   }
 }
+]
 ```
+
+## Algorithm explanation
+
+### Token table
+
+The model returns one score (logit) per token ID. To know whether a token is allowed, the program needs its text. At startup, `token_validator.py` decodes the vocabulary once and groups the tokens: number tokens, plain string tokens, escape tokens, and tokens containing a quote or a backslash.
+
+### Constrained step
+
+1. Compute the set of allowed tokens for the current position.
+2. Ask the model for the logits.
+3. Set every other token to negative infinity.
+4. Append the best remaining token (greedy choice).
+
+When only one token is allowed, it is appended without calling the model.
+
+### Constraints by value type
+
+| Value | Method | Constraint |
+|---|---|---|
+| Braces, keys, separators | `force` | Written directly |
+| Function name, enum, boolean | `take_valid_token` | Must be one of the listed options |
+| Number, integer | `number` | Finite-state automaton following the JSON number grammar |
+| String | `string` | No control characters, valid escapes, controlled closing quote |
+| Object, array, null | `force` | Empty value (`{}`, `[]`) or `null` |
+
+### Two-pass generation
+
+1. **Function selection:** the model sees every function, and can only write one of their names.
+2. **Parameter generation:** the model sees only the chosen function and fills in its values.
+
+The result is then parsed with `json.loads` and checked against the function definition.
+
+## Design decisions
+
+- **Two short prompts** instead of one long prompt, to limit the length of each model call.
+- **Structure written by the program**, so the model only decides the function name and the values.
+- **Pydantic classes** to validate function definitions, prompts and calls.
+- **Fallback values:** if parameter generation or validation raises a `ValueError`, a schema-valid call with placeholder values is returned and a message is printed on stderr.
+- **Incremental writing:** each result is written as soon as it is ready, and the closing bracket is written in a `finally` block.
+- **Protected chat format:** `<|` sequences in user text are broken up so that they are not read as control tokens.
+
+### Project layout
+
+| File | Role |
+|---|---|
+| `src/__main__.py` | Entry point, top-level error handling |
+| `src/main.py` | Arguments, input files, output file |
+| `src/validator.py` | Schemas and file validation |
+| `src/token_validator.py` | Token table |
+| `src/generate.py` | Prompts, function selection, parameters |
+| `src/decoder.py` | Constrained decoding |
+
+## Performance analysis
+
+### Accuracy
+
+On the 11 test prompts, 10 results are correct (91%), above the 90% target. The remaining error:
+
+| Prompt | Obtained | Expected |
+|---|---|---|
+| Replace all vowels ... with asterisks | `"asterisk"` | `"*"` |
+
+The model copies the word from the request instead of writing the symbol. The output stays valid JSON and matches the schema.
+
+### Speed
+
+Total run time: **3 min** for 11 prompts, model loading included (target: under 5 minutes), with a peak memory use of about 5 GB. The main costs are the model calls, which process the whole token sequence each time, and the filtering of candidate tokens for numbers and strings.
+
+### Reliability
+
+The decoder constrains the JSON structure and value types. Fallback values keep the output usable after a generation error, but they are not a correct answer to the request. A valid output can also contain a wrong value.
+
+### Known limitations
+
+- Objects and arrays are always empty.
+- A string is limited to the number of tokens in the request plus 8.
+- A number is limited to 24 generation steps.
+
+## Challenges faced
+
+| Challenge | Solution |
+|---|---|
+| The model only scores token IDs | Decode each token once and build a token table |
+| A number has no closing character | An automaton tracks where the number may end |
+| A token can contain a quote plus following text | Scan it and accept it only if the rest matches the expected text |
+| Characters can be split across several tokens | Decode all generated tokens together |
+| The model writes `asterisk` instead of `*` | Not solved yet |
+| The model reversed a string itself | Tell it in the prompt not to apply the operation |
+
+The last two points depend on the model and must be checked after each prompt change.
+
+## Testing strategy
+
+The implementation was checked by running the test prompts and comparing each function name and parameter with the expected values. For regular expression calls, what matters is the text obtained after applying the substitution, since several expressions can be correct.
+
+Edge cases to cover: missing file, invalid JSON, empty prompt, empty list of functions, duplicate function names, large numbers, quotes and backslashes in strings, and functions not present in the examples.
 
 ## Resources
 
-- [Python documentation](https://docs.python.org/3/)
-- [Hugging Face Transformers documentation](https://huggingface.co/docs/transformers/)
+- [JSON grammar](https://www.json.org/json-en.html)
+- [RFC 8259: the JSON format](https://www.rfc-editor.org/rfc/rfc8259)
 - [Qwen3-0.6B model card](https://huggingface.co/Qwen/Qwen3-0.6B)
-- [PyTorch documentation](https://pytorch.org/docs/stable/)
+- [Efficient Guided Generation for Large Language Models](https://arxiv.org/abs/2307.09702)
+- [Neural Machine Translation of Rare Words with Subword Units (BPE)](https://arxiv.org/abs/1508.07909)
 - [Pydantic documentation](https://docs.pydantic.dev/)
 - [NumPy documentation](https://numpy.org/doc/)
 
-Transformers and PyTorch are listed for background reading only: the project
-code in `src/` never imports them. They are used solely inside the provided
-`llm_sdk` package.
+### Use of AI
 
-## AI Usage
+An AI assistant was used to:
 
-AI was used for architecture discussions, constrained decoding design (including the token-level JSON decoder in `src/fn_decoder.py` and `src/fn_tokens.py`), schema validation discussions, testing ideas, debugging guidance, and documentation drafting. All generated suggestions were reviewed, tested, and understood before being incorporated.
+- suggest changes to the parameter prompt in `generate.py`;
+- write a first draft of this README.
+

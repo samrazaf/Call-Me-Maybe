@@ -44,7 +44,7 @@ class TokenTable(BaseModel):
     number_ids: list[int]
 
 
-def _is_valid_in_string(text: str) -> bool:
+def _validate_strings(text: str) -> bool:
     """Tell whether a token may appear inside a JSON string at all.
 
     Args:
@@ -57,7 +57,7 @@ def _is_valid_in_string(text: str) -> bool:
     return bool(text) and all(ord(character) >= 0x20 for character in text)
 
 
-def _is_number_piece(text: str) -> bool:
+def _validate_numbers(text: str) -> bool:
     """Tell whether a token only holds number characters.
 
     Args:
@@ -104,9 +104,9 @@ def load_token_table(model: Small_LLM_Model) -> TokenTable:
     for token_id, text in enumerate(texts):
         if text and PARTIAL_CHARACTER not in text:
             ids_by_text.setdefault(text, token_id)
-        if _is_number_piece(text):
+        if _validate_numbers(text):
             number.append(token_id)
-        if not _is_valid_in_string(text):
+        if not _validate_strings(text):
             continue
         if '"' in text or "\\" in text:
             special.append(token_id)

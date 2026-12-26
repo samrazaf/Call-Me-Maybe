@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from llm_sdk import Small_LLM_Model
 
-from .fn_tokens import ESCAPE_CHARACTERS, TokenTable
+from .token_validator import ESCAPE_CHARACTERS, TokenTable
 
 
 DIGITS = frozenset("0123456789")
@@ -206,7 +206,7 @@ class JsonDecoder(BaseModel):
             return
         self.ids.extend(self.model.encode(text)[0].tolist())
 
-    def choose(self, options: list[str]) -> int:
+    def take_valid_token(self, options: list[str]) -> int:
         """Generate exactly one of several texts.
 
         The model only decides at tokens where the options differ; once one

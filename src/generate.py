@@ -14,12 +14,12 @@ from typing import Any
 
 from llm_sdk import Small_LLM_Model
 
-from .fn_decoder import JsonDecoder
-from .fn_models import FunctionCall, FunctionDefinition, ParameterDefinition
-from .fn_tokens import TokenTable
+from .decoder import JsonDecoder
+from .validator import FunctionCall, FunctionDefinition, ParameterDefinition
+from .token_validator import TokenTable
 
 
-FALLBACK_VALUES: dict[str, Any] = {
+RETURN_VALUES: dict[str, Any] = {
     "number": 0.0,
     "integer": 0,
     "boolean": False,
@@ -71,7 +71,7 @@ def _signature(function: FunctionDefinition) -> str:
     )
 
 
-def _chat(system: str, user: str) -> str:
+def _new_prompt(system: str, user: str) -> str:
     """Build a chat prompt that ends where the assistant answer starts.
 
     The empty think block tells Qwen3 to answer without reasoning first.
@@ -115,17 +115,17 @@ def select_function(
     decoder = JsonDecoder(
         model=model,
         table=table,
-        ids=model.encode(_chat(system, prompt))[0].tolist(),
+        ids=model.encode(_new_prompt(system, prompt))[0].tolist(),
     )
     decoder.force('{"name": "')
-    index = decoder.choose(
+    index = decoder.take_valid_token(
         [json.dumps(function.name)[1:] for function in functions]
     )
     return functions[index]
 
 
 def _value(
-    decoder: JsonDecoder,
+    decoding: JsonDecoder,
     definition: ParameterDefinition,
     after: str,
     max_string_tokens: int,
@@ -133,23 +133,24 @@ def _value(
     """Generate one parameter value, then the text that follows it.
 
     Args:
-        decoder: Decoder positioned right after the parameter's colon.
+        decoding: Decoder positioned right after the parameter's colon.
         definition: Schema of the parameter.
         after: Text that must follow the value.
         max_string_tokens: Most tokens allowed in a string value.
     """
     choices = definition.enum or definition.values
     if choices:
-        decoder.choose([f" {json.dumps(c)}{after}" for c in choices])
+        decoding.take_valid_token(
+            [f" {json.dumps(c)}{after}" for c in choices])
     elif definition.type in {"number", "integer"}:
-        decoder.number(after, integer=definition.type == "integer")
+        decoding.number(after, integer=definition.type == "integer")
     elif definition.type == "string":
-        decoder.string(after, max_string_tokens)
+        decoding.string(after, max_string_tokens)
     elif definition.type == "boolean":
-        decoder.choose([f" true{after}", f" false{after}"])
+        decoding.take_valid_token([f" true{after}", f" false{after}"])
     else:
-        empty = json.dumps(FALLBACK_VALUES[definition.type])
-        decoder.force(f" {empty}{after}")
+        empty = json.dumps(RETURN_VALUES[definition.type])
+        decoding.force(f" {empty}{after}")
 
 
 def generate_parameters(
@@ -186,7 +187,7 @@ def generate_parameters(
     decoder = JsonDecoder(
         model=model,
         table=table,
-        ids=model.encode(_chat(system, prompt))[0].tolist(),
+        ids=model.encode(_new_prompt(system, prompt))[0].tolist(),
     )
     max_string_tokens = len(model.encode(prompt)[0]) + 8
     keys = [f"{json.dumps(name)}:" for name in function.parameters]
@@ -246,7 +247,7 @@ def _validate_call(call: FunctionCall, function: FunctionDefinition) -> None:
             raise ValueError(f"Invalid enum value for parameter {name!r}")
 
 
-def fallback_call(function: FunctionDefinition) -> dict[str, Any]:
+def _valid_return(function: FunctionDefinition) -> dict[str, Any]:
     """Build a schema-valid call to a function with placeholder values.
 
     Args:
@@ -260,7 +261,7 @@ def fallback_call(function: FunctionDefinition) -> dict[str, Any]:
         name=function.name,
         parameters={
             name: (definition.enum or definition.values or [
-                FALLBACK_VALUES[definition.type]
+                RETURN_VALUES[definition.type]
             ])[0]
             for name, definition in function.parameters.items()
         },
@@ -269,7 +270,7 @@ def fallback_call(function: FunctionDefinition) -> dict[str, Any]:
     return call.model_dump()
 
 
-def build_function_call(
+def build_function(
     prompt: str,
     *,
     functions: list[FunctionDefinition],
@@ -306,5 +307,5 @@ def build_function_call(
             file=sys.stderr,
             flush=True,
         )
-        return fallback_call(function)
+        return _valid_return(function)
     return call.model_dump()

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .fn_models import load_function_definitions, load_prompts
+from .validator import load_function_definitions, load_prompts
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -123,8 +123,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(warning, file=sys.stderr, flush=True)
 
     try:
-        from .fn_function_call import build_function_call, fallback_call
-        from .fn_tokens import load_token_table
+        from .generate import build_function, _valid_return
+        from .token_validator import load_token_table
         from llm_sdk import Small_LLM_Model
 
         model = Small_LLM_Model(device="cpu")
@@ -150,7 +150,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         try:
             for index, prompt in enumerate(prompts):
                 try:
-                    call = build_function_call(
+                    call = build_function(
                         prompt,
                         functions=functions,
                         model=model,
@@ -163,16 +163,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                         file=sys.stderr,
                         flush=True,
                     )
-                    call = fallback_call(functions[0])
+                    call = _valid_return(functions[0])
                 serialized = json.dumps({"prompt": prompt, **call}, indent=2)
                 if index:
                     file.write(",\n")
                 file.write(serialized)
                 file.flush()
-                print(
-                    f"Processed prompt {index + 1}/{len(prompts)}",
-                    flush=True,
-                )
                 print(serialized, flush=True)
         finally:
             file.write("\n]\n")
